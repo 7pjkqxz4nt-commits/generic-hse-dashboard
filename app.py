@@ -6,7 +6,6 @@ from reportlab.lib.styles import getSampleStyleSheet
 from io import BytesIO
 
 st.set_page_config(page_title="HSE Professional Dashboard", layout="wide")
-
 st.title("🦺 HSE Professional Dashboard")
 
 uploaded_file = st.file_uploader("Upload HSE File", type=["csv", "xlsx"])
@@ -14,15 +13,18 @@ uploaded_file = st.file_uploader("Upload HSE File", type=["csv", "xlsx"])
 if uploaded_file:
 
     # =========================
-    # READ FILE
+    # SAFE FILE READ
     # =========================
-    if uploaded_file.name.endswith(".csv"):
-        df = pd.read_csv(uploaded_file)
-    else:
-        df = pd.read_excel(uploaded_file)
+    try:
+        if uploaded_file.name.endswith(".csv"):
+            df = pd.read_csv(uploaded_file)
+        else:
+            df = pd.read_excel(uploaded_file)
+    except:
+        st.error("❌ Error reading file. Check format.")
+        st.stop()
 
-    df.columns = df.columns.str.strip()
-    df = df.fillna("Unknown")
+    df.columns = df.columns.astype(str).str.strip()
 
     st.success("File uploaded successfully")
 
@@ -37,34 +39,43 @@ if uploaded_file:
     location_col = st.selectbox("Location", df.columns)
     root_col = st.selectbox("Root Cause", df.columns)
 
+    # =========================
+    # SAFE CLEANING
+    # =========================
+    df = df.copy()
+
     df[date_col] = pd.to_datetime(df[date_col], errors='coerce')
 
-    # =========================
-    # STANDARDIZE SEVERITY (FIX)
-    # =========================
-    df[severity_col] = df[severity_col].str.upper().str.strip()
+    # Convert all selected columns safely
+    for col in [severity_col, type_col, location_col, root_col]:
+        df[col] = df[col].astype(str).str.upper().str.strip()
+
+    # Remove invalid rows
+    df = df[df[date_col].notna()]
+
+    if df.empty:
+        st.error("❌ No valid data after cleaning")
+        st.stop()
 
     # =========================
     # FILTERS
     # =========================
     st.sidebar.header("Filters")
 
-    location_filter = st.sidebar.multiselect(
-        "Location",
-        df[location_col].unique(),
-        default=df[location_col].unique()
-    )
+    locations = df[location_col].dropna().unique()
+    location_filter = st.sidebar.multiselect("Location", locations, default=locations)
 
     df = df[df[location_col].isin(location_filter)]
 
     # =========================
-    # KPI CALCULATIONS
+    # KPI CALCULATIONS (SAFE)
     # =========================
     st.subheader("📊 HSE KPIs")
 
     manhours = st.number_input("Total Manhours", value=200000)
 
     total_incidents = len(df)
+
     lti = len(df[df[severity_col] == "LTI"])
     first_aid = len(df[df[severity_col].isin(["FIRST AID", "FAC"])])
     near_miss = len(df[df[severity_col] == "NEAR MISS"])
@@ -85,51 +96,66 @@ if uploaded_file:
     st.metric("LTIFR", round(LTIFR, 2))
 
     # =========================
-    # CHARTS
+    # SAFE CHARTS
     # =========================
     st.subheader("📈 Analysis")
 
-    col1, col2 = st.columns(2)
+    try:
+        col1, col2 = st.columns(2)
 
-    with col1:
-        st.plotly_chart(px.histogram(df, x=severity_col, title="Severity Distribution"), use_container_width=True)
+        with col1:
+            st.plotly_chart(px.histogram(df, x=severity_col), use_container_width=True)
 
-    with col2:
-        st.plotly_chart(px.histogram(df, x=type_col, title="Incident Type"), use_container_width=True)
+        with col2:
+            st.plotly_chart(px.histogram(df, x=type_col), use_container_width=True)
 
-    # Root Cause
+    except:
+        st.warning("⚠️ Could not generate some charts")
+
+    # =========================
+    # ROOT CAUSE
+    # =========================
     st.subheader("🧠 Root Cause Analysis")
-    st.plotly_chart(px.histogram(df, x=root_col, title="Root Causes"), use_container_width=True)
 
-    # Trend
-    df["Month"] = df[date_col].dt.to_period("M").astype(str)
-    trend = df.groupby("Month").size().reset_index(name="Count")
-
-    st.plotly_chart(px.line(trend, x="Month", y="Count", title="Incident Trend"), use_container_width=True)
+    try:
+        st.plotly_chart(px.histogram(df, x=root_col), use_container_width=True)
+    except:
+        st.warning("⚠️ Root cause chart failed")
 
     # =========================
-    # ADVANCED INSIGHTS (NEW)
+    # TREND
     # =========================
-    st.subheader("🤖 Executive Insights")
+    try:
+        df["Month"] = df[date_col].dt.to_period("M").astype(str)
+        trend = df.groupby("Month").size().reset_index(name="Count")
 
-    if not df.empty:
-        top_root = df[root_col].value_counts().head(3)
-        st.write("🔴 Top Root Causes:")
-        st.write(top_root)
-
-        trend_direction = "⬆️ Increasing" if trend["Count"].iloc[-1] > trend["Count"].iloc[0] else "⬇️ Decreasing"
-        st.write(f"Trend Direction: {trend_direction}")
-
-        st.write(f"Most incidents at: **{df[location_col].value_counts().idxmax()}**")
+        st.plotly_chart(px.line(trend, x="Month", y="Count"), use_container_width=True)
+    except:
+        st.warning("⚠️ Trend analysis failed")
 
     # =========================
-    # DOWNLOAD DATA
+    # INSIGHTS
     # =========================
-    csv = df.to_csv(index=False).encode("utf-8")
-    st.download_button("Download Data", csv, "hse_data.csv", "text/csv")
+    st.subheader("🤖 Insights")
+
+    try:
+        st.write(f"Top root cause: {df[root_col].value_counts().idxmax()}")
+        st.write(f"Top location: {df[location_col].value_counts().idxmax()}")
+        st.write(f"Top incident type: {df[type_col].value_counts().idxmax()}")
+    except:
+        st.warning("⚠️ Insights unavailable")
 
     # =========================
-    # PDF GENERATION (FIXED)
+    # DOWNLOAD
+    # =========================
+    try:
+        csv = df.to_csv(index=False).encode("utf-8")
+        st.download_button("Download Data", csv, "hse_data.csv")
+    except:
+        pass
+
+    # =========================
+    # SAFE PDF
     # =========================
     def create_pdf():
         buffer = BytesIO()
