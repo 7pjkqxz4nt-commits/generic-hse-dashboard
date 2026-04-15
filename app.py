@@ -3,29 +3,33 @@ import pandas as pd
 import plotly.express as px
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
+from io import BytesIO
 
 st.set_page_config(page_title="HSE Professional Dashboard", layout="wide")
 
 st.title("🦺 HSE Professional Dashboard")
 
-# =========================
-# Upload File
-# =========================
 uploaded_file = st.file_uploader("Upload HSE File", type=["csv", "xlsx"])
 
 if uploaded_file:
 
+    # =========================
+    # READ FILE
+    # =========================
     if uploaded_file.name.endswith(".csv"):
         df = pd.read_csv(uploaded_file)
     else:
         df = pd.read_excel(uploaded_file)
 
+    df.columns = df.columns.str.strip()
+    df = df.fillna("Unknown")
+
     st.success("File uploaded successfully")
 
     # =========================
-    # Column Mapping
+    # COLUMN MAPPING
     # =========================
-    st.subheader("Column Mapping")
+    st.subheader("⚙️ Column Mapping")
 
     date_col = st.selectbox("Date Column", df.columns)
     type_col = st.selectbox("Incident Type", df.columns)
@@ -36,20 +40,25 @@ if uploaded_file:
     df[date_col] = pd.to_datetime(df[date_col], errors='coerce')
 
     # =========================
-    # Sidebar Filters
+    # STANDARDIZE SEVERITY (FIX)
+    # =========================
+    df[severity_col] = df[severity_col].str.upper().str.strip()
+
+    # =========================
+    # FILTERS
     # =========================
     st.sidebar.header("Filters")
 
     location_filter = st.sidebar.multiselect(
         "Location",
-        df[location_col].dropna().unique(),
-        default=df[location_col].dropna().unique()
+        df[location_col].unique(),
+        default=df[location_col].unique()
     )
 
     df = df[df[location_col].isin(location_filter)]
 
     # =========================
-    # KPI Calculations
+    # KPI CALCULATIONS
     # =========================
     st.subheader("📊 HSE KPIs")
 
@@ -57,10 +66,10 @@ if uploaded_file:
 
     total_incidents = len(df)
     lti = len(df[df[severity_col] == "LTI"])
-    first_aid = len(df[df[severity_col] == "First Aid"])
-    near_miss = len(df[df[severity_col] == "Near Miss"])
+    first_aid = len(df[df[severity_col].isin(["FIRST AID", "FAC"])])
+    near_miss = len(df[df[severity_col] == "NEAR MISS"])
 
-    recordable = df[df[severity_col].isin(["LTI", "Medical", "Restricted"])]
+    recordable = df[df[severity_col].isin(["LTI", "MEDICAL", "RESTRICTED"])]
 
     TRIR = (len(recordable) * 200000) / manhours if manhours else 0
     LTIFR = (lti * 1000000) / manhours if manhours else 0
@@ -76,59 +85,58 @@ if uploaded_file:
     st.metric("LTIFR", round(LTIFR, 2))
 
     # =========================
-    # Charts
+    # CHARTS
     # =========================
     st.subheader("📈 Analysis")
 
     col1, col2 = st.columns(2)
 
     with col1:
-        fig1 = px.histogram(df, x=severity_col, title="Severity Distribution")
-        st.plotly_chart(fig1, use_container_width=True)
+        st.plotly_chart(px.histogram(df, x=severity_col, title="Severity Distribution"), use_container_width=True)
 
     with col2:
-        fig2 = px.histogram(df, x=type_col, title="Incident Type")
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(px.histogram(df, x=type_col, title="Incident Type"), use_container_width=True)
 
-    # Root Cause Analysis
+    # Root Cause
     st.subheader("🧠 Root Cause Analysis")
-
-    fig_root = px.histogram(df, x=root_col, title="Root Causes")
-    st.plotly_chart(fig_root, use_container_width=True)
+    st.plotly_chart(px.histogram(df, x=root_col, title="Root Causes"), use_container_width=True)
 
     # Trend
     df["Month"] = df[date_col].dt.to_period("M").astype(str)
-
     trend = df.groupby("Month").size().reset_index(name="Count")
 
-    fig_trend = px.line(trend, x="Month", y="Count", title="Incident Trend")
-    st.plotly_chart(fig_trend, use_container_width=True)
+    st.plotly_chart(px.line(trend, x="Month", y="Count", title="Incident Trend"), use_container_width=True)
 
     # =========================
-    # AI Insights
+    # ADVANCED INSIGHTS (NEW)
     # =========================
-    st.subheader("🤖 Insights")
+    st.subheader("🤖 Executive Insights")
 
     if not df.empty:
-        st.write(f"Most common root cause: {df[root_col].value_counts().idxmax()}")
-        st.write(f"Most incidents at location: {df[location_col].value_counts().idxmax()}")
-        st.write(f"Most incident type: {df[type_col].value_counts().idxmax()}")
+        top_root = df[root_col].value_counts().head(3)
+        st.write("🔴 Top Root Causes:")
+        st.write(top_root)
+
+        trend_direction = "⬆️ Increasing" if trend["Count"].iloc[-1] > trend["Count"].iloc[0] else "⬇️ Decreasing"
+        st.write(f"Trend Direction: {trend_direction}")
+
+        st.write(f"Most incidents at: **{df[location_col].value_counts().idxmax()}**")
 
     # =========================
-    # Download Data
+    # DOWNLOAD DATA
     # =========================
     csv = df.to_csv(index=False).encode("utf-8")
-
     st.download_button("Download Data", csv, "hse_data.csv", "text/csv")
 
     # =========================
-    # PDF Report
+    # PDF GENERATION (FIXED)
     # =========================
     def create_pdf():
-        doc = SimpleDocTemplate("HSE_Report.pdf")
+        buffer = BytesIO()
+        doc = SimpleDocTemplate(buffer)
         styles = getSampleStyleSheet()
-        content = []
 
+        content = []
         content.append(Paragraph("HSE Report", styles['Title']))
         content.append(Spacer(1, 10))
 
@@ -138,8 +146,9 @@ if uploaded_file:
         content.append(Paragraph(f"LTIFR: {round(LTIFR,2)}", styles['Normal']))
 
         doc.build(content)
+        buffer.seek(0)
+        return buffer
 
     if st.button("Generate PDF Report"):
-        create_pdf()
-        with open("HSE_Report.pdf", "rb") as f:
-            st.download_button("Download PDF", f, "HSE_Report.pdf")
+        pdf = create_pdf()
+        st.download_button("Download PDF", pdf, "HSE_Report.pdf")
